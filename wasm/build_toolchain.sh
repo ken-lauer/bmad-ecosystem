@@ -32,13 +32,13 @@ if [ ! -x "$FLANG" ]; then
     -DCMAKE_BUILD_TYPE=Release \
     -DLLVM_DEFAULT_TARGET_TRIPLE="wasm32-unknown-emscripten" \
     -DLLVM_TARGETS_TO_BUILD="WebAssembly" \
-    -DLLVM_ENABLE_PROJECTS="clang;flang;mlir;lld" \
+    -DLLVM_ENABLE_PROJECTS="clang;flang;mlir" \
     -DFLANG_INCLUDE_TESTS=OFF -DFLANG_ENABLE_FLANG_RT=OFF \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DCLANG_INCLUDE_TESTS=OFF \
     -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_LIBXML2=OFF \
     ${LLVM_CMAKE_ARGS:-}
-  TERM=dumb cmake --build build --target flang lld
+  TERM=dumb cmake --build build --target flang
 fi
 
 if [ ! -f "$RTLIB" ]; then

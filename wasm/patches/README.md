@@ -15,3 +15,12 @@ Applied by `wasm/build_toolchain.sh` on top of https://github.com/r-wasm/llvm-pr
   The same change is proposed upstream as https://github.com/llvm/llvm-project/pull/224580 (open on
   2026-11-25). Drop this patch once the r-wasm branch carries it: `build_toolchain.sh` skips a patch
   that no longer applies.
+- `flang-host-independent-runtime-types.patch`: flang works out how to call its runtime library
+  from the C++ types of the runtime functions *as they are on the machine that builds the compiler*.
+  On Linux `std::int64_t` is `long` and `std::uint64_t` is `unsigned long`, the same types as `long`
+  and `std::size_t`, which the r-wasm patches make 32 bit. A compiler built on Linux then called
+  runtime functions that take 64 bit integers (`INQUIRE`, `SIZE`, `SCALE`, ...) with 32 bit arguments,
+  and Tao trapped at startup. A compiler built on macOS was fine, since the types differ there.
+  With the patch the calls are the same wherever the compiler is built: this was checked by
+  comparing the runtime calls that a Linux and a macOS build of the compiler emit for all of Bmad. Not covered, since nothing
+  here uses them: the `UNSIGNED` reductions and the `malloc`/`free` extensions.

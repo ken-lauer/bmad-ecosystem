@@ -21,7 +21,9 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # A larger runner makes the builds proportionally faster: set the repository variable
+    # WASM_RUNNER to its label. Jobs are sized from the cores and memory found.
+    runs-on: ${{ vars.WASM_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 350
     defaults:
       run:
@@ -32,7 +34,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build clang lld
+          sudo apt-get install -y --no-install-recommends ninja-build clang lld ccache
 
       - name: Install Emscripten
         run: |
@@ -57,6 +59,16 @@ jobs:
             ${{ env.BMAD_WASM_TOOLCHAIN }}/wasm
           key: wasm-toolchain-${{ runner.os }}-em${{ env.EMSCRIPTEN_VERSION }}-${{ hashFiles('wasm/build_toolchain.sh', 'wasm/patches/*.patch') }}
 
+      # Compiling LLVM takes hours. With ccache, a change of the patches recompiles only the
+      # files it touches. Only fetched when the compiler has to be built.
+      - name: Restore the LLVM compile cache
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: wasm-llvm-ccache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: wasm-llvm-ccache-${{ runner.os }}-
+
       - name: Free disk space for the LLVM build
         if: steps.toolchain.outputs.cache-hit != 'true'
         run: |
@@ -66,12 +78,21 @@ jobs:
       - name: Build the Fortran compiler
         if: steps.toolchain.outputs.cache-hit != 'true'
         env:
-          LLVM_CMAKE_ARGS: >-
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-            -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1
-            -DFLANG_PARALLEL_COMPILE_JOBS=2
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 3G
+          # ccache compares the compiler by its content: the modification time changes with the image.
+          CCACHE_COMPILERCHECK: content
         run: |
+          # The largest flang files need about 4 GB each to compile, and linking flang about 10 GB.
+          mem_gb=$(awk '/MemTotal/ {print int($2 / 1e6)}' /proc/meminfo)
+          flang_jobs=$(( mem_gb / 5 > 0 ? mem_gb / 5 : 1 ))
+          link_jobs=$(( mem_gb / 12 > 0 ? mem_gb / 12 : 1 ))
+          echo "$(nproc) cores, $mem_gb GB: $flang_jobs flang compile jobs, $link_jobs link jobs"
+          export LLVM_CMAKE_ARGS="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DLLVM_USE_LINKER=lld
+            -DLLVM_CCACHE_BUILD=ON -DLLVM_PARALLEL_LINK_JOBS=$link_jobs -DFLANG_PARALLEL_COMPILE_JOBS=$flang_jobs"
+          ccache --zero-stats
           wasm/build_toolchain.sh
+          ccache --show-stats
           # Keep what the cache holds and drop the rest of the build tree.
           cd "$BMAD_WASM_TOOLCHAIN"
           mkdir keep
@@ -93,6 +114,13 @@ jobs:
             ${{ env.BMAD_WASM_TOOLCHAIN }}/wasm
           key: ${{ steps.toolchain.outputs.cache-primary-key }}
 
+      - name: Save the LLVM compile cache
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: wasm-llvm-ccache-${{ runner.os }}-${{ github.run_id }}
+
       - name: Restore the libraries
         id: deps
         uses: actions/cache/restore@v4
@@ -113,11 +141,38 @@ jobs:
           path: ${{ env.BMAD_WASM_TOOLCHAIN }}/prefix
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
+      # The objects of the last build with the same compiler and libraries. Ninja rebuilds what
+      # is older than its sources, and a checkout makes every source new. So sources that are
+      # the same as in that build (by their git blob hash) are given an old modification time.
+      - name: Restore the last Tao build
+        id: tao
+        uses: actions/cache/restore@v4
+        with:
+          path: wasm/build
+          key: wasm-tao-${{ steps.deps.outputs.cache-primary-key }}-${{ github.run_id }}
+          restore-keys: wasm-tao-${{ steps.deps.outputs.cache-primary-key }}-
+
       - name: Build Tao
         run: |
+          mkdir -p wasm/build
+          git ls-files -s | sort > "$RUNNER_TEMP/sources"
+          if [ -f wasm/build/sources ]; then
+            comm -12 "$RUNNER_TEMP/sources" wasm/build/sources | cut -f2 | tr '\n' '\0' \
+              | xargs -0 touch -h -d '2000-01-01'
+            echo "$(comm -23 "$RUNNER_TEMP/sources" wasm/build/sources | wc -l) files changed since the cached build"
+          fi
+          cp "$RUNNER_TEMP/sources" wasm/build/sources
+          rm -rf wasm/build/web
           python3 wasm/gen_ninja.py
           ninja -C wasm/build
           python3 wasm/build_web.py
+
+      - name: Save the Tao build
+        if: always() && steps.deps.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: wasm/build
+          key: wasm-tao-${{ steps.deps.outputs.cache-primary-key }}-${{ github.run_id }}
 
       - name: Test
         run: |
