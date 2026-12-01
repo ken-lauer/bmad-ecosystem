@@ -7,31 +7,34 @@ Status: experimental. All examples of `bmad-doc/tao_examples` run and agree with
 
 ## Building
 
-Needs Emscripten (`emcc`), cmake, ninja, node, python3 and a C++ compiler. Tested on macOS (arm64)
+Needs Emscripten (`emcc`), ninja, node, python3 and zstd. Tested on macOS (arm64) and Linux (x86-64)
 with Emscripten 7.0.1.
 
 ```bash
-wasm/build_toolchain.sh        # Fortran compiler for WebAssembly. About an hour, 15 GB. Once.
-wasm/build_deps.sh             # LAPACK, LAPACK95, GSL, FGSL, FFTW, xraylib, HDF5. Minutes. Once.
+wasm/fetch_toolchain.sh        # Downloads the Fortran compiler for WebAssembly and the libraries.
 python3 wasm/gen_ninja.py      # Writes wasm/build/build.ninja
 ninja -C wasm/build            # sim_utils, forest, bmad, tao -> wasm/build/tao.js, tao.wasm. ~10 min.
 python3 wasm/build_web.py      # Assembles the web page in wasm/build/web
 python3 -m http.server -d wasm/build/web     # Then open http://localhost:8000
 ```
 
-The compiler and the libraries go to `$BMAD_WASM_TOOLCHAIN` (default `~/.cache/bmad-wasm-toolchain`).
+The compiler and the libraries (LAPACK, LAPACK95, GSL, FGSL, FFTW, xraylib, HDF5) come from
+https://github.com/ken-lauer/bmad-wasm-toolchain, where they are built and released: building the
+compiler takes hours. `wasm/toolchain.env` names the release that is used. It is unpacked in
+`$BMAD_WASM_TOOLCHAIN` (default `~/.cache/bmad-wasm-toolchain`). Emscripten has to be the version
+that the release was built with (`share/VERSION` in that directory). If there is no compiler
+for your machine in the release, build the toolchain from its sources into the same directory.
 Nothing of the regular Bmad build system (`util/`) is used.
 
 The GitHub workflow `.github/workflows/wasm-pages.yml` does all of this and publishes the page to
-the `gh-pages` branch (replacing it), to be served with GitHub Pages. The compiler and the
-libraries are cached: the first run takes hours, later ones under an hour.
+the `gh-pages` branch (replacing it), to be served with GitHub Pages. The objects of the last
+build are cached, so only what changed is compiled: a full build takes about an hour.
 
 ## How it works
 
 - **Compiler.** LLVM flang cannot generate WebAssembly out of the box. The R project maintains a
-  patched LLVM that can (https://github.com/r-wasm/llvm-project). Three more patches were needed for
-  Bmad and its libraries: see `patches/README.md`. Linking is done by Emscripten. `emflang` wraps
-  both as one "Fortran compiler" for CMake based packages (HDF5).
+  patched LLVM that can (https://github.com/r-wasm/llvm-project). More patches were needed for
+  Bmad and its libraries: they are in the toolchain repository. Linking is done by Emscripten.
 - **Build.** `gen_ninja.py` scans the Fortran sources for module dependencies and writes a Ninja file.
 - **Tao interface.** The page drives Tao through `tao_c_interface_mod` (as PyTao does): commands in,
   output lines out. Tao runs in a web worker (`web/tao_worker.js`), with its files in memory.
@@ -55,7 +58,7 @@ against this Bmad for WebAssembly, and uploads it to the rolling release `wasm-s
 `bmad-wasm-sdk-linux-x86_64.tar.zst`:
 
 - `toolchain/`: the Fortran compiler (a Linux x86-64 binary), its modules and runtime, and
-  `prefix/` with the libraries. This is `BMAD_WASM_TOOLCHAIN` without the build trees.
+  `prefix/` with the libraries. This is the toolchain release that Bmad was built with.
 - `bmad/`: `lib/` and `mod/` of `wasm/build`.
 - `SDK_INFO`: the commit, the Bmad release, and the Emscripten and flang versions.
 

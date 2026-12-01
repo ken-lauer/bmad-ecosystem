@@ -186,7 +186,7 @@ def generate(toolchain: Path, build_dir: Path, opt: str) -> str:
     Parameters
     ----------
     toolchain : Path
-        Directory made by `wasm/build_toolchain.sh` and `wasm/build_deps.sh`.
+        Toolchain directory (see `wasm/fetch_toolchain.sh`).
     build_dir : Path
         Directory the Ninja file is written to.
     opt : str
