@@ -36,7 +36,7 @@ use, intrinsic :: iso_fortran_env, only: int64
 
 implicit none
 
-private :: qp_add_dp, powi, quad_z_coef, low_e_dz, orbit_too_large_lane, aperture_lane, apertures_lane, ab_kick_lane, radiation_lane
+private :: qp_add_dp, quad_z_coef, quad_kin_lane, quad_par_lane, low_e_dz, orbit_too_large_lane, aperture_lane, apertures_lane, ab_kick_lane, radiation_lane
 private :: track_block_drift, track_block_quad, track_block_thick, track_block_bend, bend_body_lane, entrance_block, exit_block, fast_note_why
 
 integer, parameter :: fast_none$ = 0, fast_drift$ = 1, fast_quad$ = 2, fast_thick$ = 3, fast_bend$ = 4
@@ -101,7 +101,6 @@ type fast_slice_struct
   real(rp) :: r_step = 0, step_len = 0
   real(rp) :: ab_f = 0                      ! Charge factor used by ab_multipole_kick.
   real(rp) :: an(0:n_pole_maxx) = 0, bn(0:n_pole_maxx) = 0
-  real(rp) :: cm(0:n_pole_maxx, 0:n_pole_maxx) = 0   ! c_multi(n, m, .true.)
   ! Misalignment (offset_particle, non-bend branch, set_hvkicks = False, set_tilt = True)
   logical :: offset_on = .false.            ! ele%bookkeeping_state%has_misalign
   logical :: do_tilt = .false.              ! set_t .and. do_misalignment
@@ -360,7 +359,7 @@ end function fast_kind
 ! Routine to check that ele is supported by the fast kernels (fast_track_eligible lists what is
 ! supported) and to compute all slice-invariant quantities used by them.
 ! Must be called serially (outside any OpenMP parallel region) since it calls Bmad routines
-! that initialize SAVEd tables (c_multi) and may allocate ele%multipole_cache.
+! that initialize SAVEd tables and may allocate ele%multipole_cache.
 !
 ! Input:
 !   ele       -- ele_struct: Element or slice to track through.
@@ -497,12 +496,6 @@ endif
 
 ! Same expression as ab_multipole_kick: coord%direction * ele_orientation * charge_to_mass_of(coord%species) / charge_to_mass_of(ref_species)
 fs%ab_f = orb0%direction * ele%orientation * charge_to_mass_of(param%particle) / charge_to_mass_of(ele%ref_species)
-
-do n = 0, n_pole_maxx
-  do m = 0, n
-    fs%cm(n, m) = c_multi(n, m, .true.)
-  enddo
-enddo
 
 ! Misalignment. Mirrors offset_particle for set_hvkicks = F, set_tilt = T, s_pos absent,
 ! direction = time_dir = orientation = 1, non-bend key.
@@ -1777,10 +1770,10 @@ subroutine track_block_quad (soa, fs, i0, i1)
 type (bunch_soa_struct) soa
 type (fast_slice_struct) fs
 
-real(rp) z0(i0:i1), rel_p, k1, zx(3), zy(3), mx(4), my(4), x, px, y, py
+real(rp) z0(i0:i1), dt_off(i0:i1), rel_p, k1, zx(3), zy(3), mx(4), my(4)
 real(rp) dz_low_e
 integer i0, i1, i, istep
-logical go(i0:i1)
+logical go(i0:i1), lost
 
 !
 
@@ -1791,11 +1784,13 @@ do i = i0, i1
 enddo
 
 ! Entrance offset. offset_particle(ele, set$, orbit, set_hvkicks = .false.)
+! dt_off: the time of the offset drift, which stays in orbit%t if the particle is lost in the body.
 
+dt_off = 0
 if (fs%offset_on) then
   do i = i0, i1
     if (.not. go(i)) cycle
-    call offset_set_lane (soa, fs, i)
+    call offset_set_lane (soa, fs, i, dt_off(i))
   enddo
 endif
 
@@ -1810,28 +1805,28 @@ endif
 ! Body. Without electric fields pz (hence rel_p, k1, the 2x2 maps, z coefficients and the low energy
 ! z correction) is constant through the body, so these are computed once per particle instead of once
 ! per step. Bmad recomputes them each step from the same inputs, so results are identical.
+! Each step is the Simpson split of track_a_quadrupole: H_kin(L/6) H_par(L/2) H_kin(2L/3) H_par(L/2) H_kin(L/6).
+! A particle lost in H_kin leaves track_a_quadrupole at once (no exit offset or time update).
 
 do i = i0, i1
   if (.not. go(i)) cycle
 
   rel_p = 1 + soa%pz(i)
   k1 = fs%charge_dir * fs%b1 / (fs%length * rel_p)
-  call quad_z_coef (-k1, fs%step_len, rel_p, mx(1), mx(2), mx(3), mx(4), zx)
-  call quad_z_coef ( k1, fs%step_len, rel_p, my(1), my(2), my(3), my(4), zy)
+  call quad_z_coef (-k1, fs%step_len/2, rel_p, mx(1), mx(2), mx(3), mx(4), zx)
+  call quad_z_coef ( k1, fs%step_len/2, rel_p, my(1), my(2), my(3), my(4), zy)
   dz_low_e = low_e_dz (soa%pz(i), soa%p0c(i), soa%beta(i), fs%mass, fs%e_tot_ele, fs%step_len)
 
+  lost = .false.
   do istep = 1, fs%n_step
-    x = soa%x(i);  px = soa%px(i);  y = soa%y(i);  py = soa%py(i)
-
-    soa%z(i) = soa%z(i) + &
-               (zx(1) * x**2 + zx(2) * x * px + zx(3) * px**2 + &
-                zy(1) * y**2 + zy(2) * y * py + zy(3) * py**2)
-
-    ! matmul(kmat(1:2,1:2), vec(1:2)). FMA contraction may differ from Bmad unless -ffp-contract=off.
-    soa%x(i)  = mx(1) * x + mx(2) * px
-    soa%px(i) = mx(3) * x + mx(4) * px
-    soa%y(i)  = my(1) * y + my(2) * py
-    soa%py(i) = my(3) * y + my(4) * py
+    call quad_kin_lane (soa, i, fs%step_len/6, lost)
+    if (lost) exit
+    call quad_par_lane (soa, i, mx, my, zx, zy)
+    call quad_kin_lane (soa, i, 2 * fs%step_len / 3, lost)
+    if (lost) exit
+    call quad_par_lane (soa, i, mx, my, zx, zy)
+    call quad_kin_lane (soa, i, fs%step_len/6, lost)
+    if (lost) exit
 
     soa%z(i) = soa%z(i) + dz_low_e
 
@@ -1843,13 +1838,14 @@ do i = i0, i1
       endif
     endif
   enddo
+  if (lost .and. dt_off(i) /= 0) call add_time (soa, i, dt_off(i))
 enddo
 
 ! Exit offset.
 
 if (fs%offset_on) then
   do i = i0, i1
-    if (.not. go(i)) cycle
+    if (.not. go(i) .or. soa%state(i) /= alive$) cycle
     call offset_unset_lane (soa, fs, i)
   enddo
 endif
@@ -1858,7 +1854,7 @@ endif
 ! Any time change from offset drifts is discarded by this assignment, so the kernel never adds it.
 
 do i = i0, i1
-  if (.not. go(i)) cycle
+  if (.not. go(i) .or. soa%state(i) /= alive$) cycle
   call add_time2 (soa, i, fs%delta_ref_time, (z0(i) - soa%z(i)) / (soa%beta(i) * c_light))
 enddo
 
@@ -1867,13 +1863,67 @@ call exit_block (soa, fs, i0, i1, go)
 end subroutine track_block_quad
 
 !--------------------------------------------------------------------------
+! kinematic_correction of track_a_quadrupole: exact map of H_kin through ds. Only x, y and z change.
+
+subroutine quad_kin_lane (soa, i, ds, lost)
+
+type (bunch_soa_struct) soa
+real(rp) ds, rel_p, px_rel, py_rel, pxy2, ps, g
+integer i
+logical lost
+
+rel_p = 1 + soa%pz(i)
+px_rel = soa%px(i) / rel_p
+py_rel = soa%py(i) / rel_p
+pxy2 = px_rel**2 + py_rel**2
+
+if (pxy2 >= 1) then
+  soa%state(i) = lost_pz$
+  lost = .true.
+  return
+endif
+
+ps = sqrt(1 - pxy2)
+g = pxy2 / (ps * (1 + ps))
+
+soa%x(i) = soa%x(i) + ds * px_rel * g
+soa%y(i) = soa%y(i) + ds * py_rel * g
+soa%z(i) = soa%z(i) - ds * pxy2**2 * (2 + ps) / (2 * ps * (1 + ps)**2)
+
+end subroutine quad_kin_lane
+
+!--------------------------------------------------------------------------
+! paraxial_quad_body of track_a_quadrupole with the 2x2 maps mx, my and z coefficients zx, zy.
+
+subroutine quad_par_lane (soa, i, mx, my, zx, zy)
+
+type (bunch_soa_struct) soa
+real(rp) mx(4), my(4), zx(3), zy(3), x, px, y, py
+integer i
+
+x = soa%x(i);  px = soa%px(i);  y = soa%y(i);  py = soa%py(i)
+
+soa%z(i) = soa%z(i) + &
+           (zx(1) * x**2 + zx(2) * x * px + zx(3) * px**2 + &
+            zy(1) * y**2 + zy(2) * y * py + zy(3) * py**2)
+
+! matmul(kmat(1:2,1:2), vec(1:2)). FMA contraction may differ from Bmad unless -ffp-contract=off.
+soa%x(i)  = mx(1) * x + mx(2) * px
+soa%px(i) = mx(3) * x + mx(4) * px
+soa%y(i)  = my(1) * y + my(2) * py
+soa%py(i) = my(3) * y + my(4) * py
+
+end subroutine quad_par_lane
+
+!--------------------------------------------------------------------------
 ! offset_particle, set$, non-bend, orientation = direction = time_dir = 1, set_hvkicks = False.
 
-subroutine offset_set_lane (soa, fs, i)
+subroutine offset_set_lane (soa, fs, i, dt)
 
 type (bunch_soa_struct) soa
 type (fast_slice_struct) fs
 
+real(rp), optional :: dt
 real(rp) rel_p, r(3), r2(3), pz, p0(3), p(3), s_body, ds
 integer i
 
@@ -1901,7 +1951,7 @@ else
 endif
 
 ds = fs%s_target_set - s_body
-if (abs(ds) > 1d-14 .and. soa%state(i) == alive$) call offset_drift_lane (soa, i, ds)
+if (abs(ds) > 1d-14 .and. soa%state(i) == alive$) call offset_drift_lane (soa, i, ds, dt)
 
 if (fs%do_tilt .and. fs%tilt_tot /= 0) call tilt_lane (soa, i, fs%cos_t, fs%sin_t)
 
@@ -1952,12 +2002,14 @@ end subroutine offset_unset_lane
 
 !--------------------------------------------------------------------------
 ! track_a_drift (orbit, ds, ele_orientation = 1, include_ref_motion = .false.)
-! The time update in track_a_drift is not applied: track_a_quadrupole overwrites orbit%t.
+! The time update in track_a_drift is not applied since the tracking routines overwrite orbit%t. It is
+! returned in dt (if present) for a particle lost before that assignment.
 
-subroutine offset_drift_lane (soa, i, length)
+subroutine offset_drift_lane (soa, i, length, dt)
 
 type (bunch_soa_struct) soa
 real(rp) length, rel_pc, px_rel, py_rel, pxy2, ps_rel, dz
+real(rp), optional :: dt
 integer i, rel_z_vel
 
 !
@@ -1978,6 +2030,7 @@ soa%x(i) = soa%x(i) + length * px_rel / ps_rel
 soa%y(i) = soa%y(i) + length * py_rel / ps_rel
 dz = -length /ps_rel
 soa%z(i) = soa%z(i) + rel_z_vel * dz
+if (present(dt) .and. soa%beta(i) > 0) dt = rel_z_vel * length / (soa%beta(i) * ps_rel * c_light)
 
 end subroutine offset_drift_lane
 
@@ -2076,85 +2129,35 @@ subroutine ab_kick_lane (soa, fs, i, scale)
 type (bunch_soa_struct) soa
 type (fast_slice_struct) fs
 
-real(rp) scale, r, a, b, a2, b2, f, kx, ky, kx_tot, ky_tot, x, y
-integer i, n, m
+real(rp) scale, r, a, b, a2, b2, kx_tot, ky_tot
+complex(rp) z, zn
+integer i, n
 
 !
 
 kx_tot = 0
 ky_tot = 0
 r = fs%p0c_ele / soa%p0c(i)
-x = soa%x(i)
-y = soa%y(i)
+z = cmplx(soa%x(i), soa%y(i), rp)
+zn = (1.0_rp, 0.0_rp)    ! z^n
 
 do n = 0, fs%ix_mag_max
+  if (n > 0) zn = zn * z
   a = r * fs%an(n)
   b = r * fs%bn(n)
-  kx = 0
-  ky = 0
-  if (a /= 0 .or. b /= 0) then
-    a2 = a * fs%ab_f
-    b2 = b * fs%ab_f
-    a2 = scale * a2
-    b2 = scale * b2
-
-    do m = 0, n, 2
-      f = fs%cm(n, m) * powi(x, n-m) * powi(y, m)
-      kx = kx + b2 * f
-      ky = ky - a2 * f
-    enddo
-
-    do m = 1, n, 2
-      f = fs%cm(n, m) * powi(x, n-m) * powi(y, m)
-      kx = kx + a2 * f
-      ky = ky + b2 * f
-    enddo
-  endif
-
-  kx_tot = kx_tot + kx
-  ky_tot = ky_tot + ky
+  if (a == 0 .and. b == 0) cycle
+  a2 = a * fs%ab_f
+  b2 = b * fs%ab_f
+  a2 = scale * a2
+  b2 = scale * b2
+  kx_tot = kx_tot + (-b2 * real(zn, rp) + a2 * aimag(zn))
+  ky_tot = ky_tot + ( a2 * real(zn, rp) + b2 * aimag(zn))
 enddo
 
 soa%px(i) = soa%px(i) + kx_tot
 soa%py(i) = soa%py(i) + ky_tot
 
 end subroutine ab_kick_lane
-
-!--------------------------------------------------------------------------
-! mexp(x, m) = x**m with a run-time m. gfortran lowers that to libgcc __powidf2, whose
-! square-and-multiply order is reproduced here so inlining with a constant m cannot change the
-! multiplication chain. UNVERIFIED: confirm mexp is not built with -ffast-math.
-
-elemental function powi (x, m) result (y)
-
-real(rp), intent(in) :: x
-integer, intent(in) :: m
-real(rp) y, xx
-integer n
-
-if (m < 0) then
-  y = 0
-  return
-elseif (m == 0) then
-  y = 1
-  return
-endif
-
-xx = x
-n = m
-if (mod(n, 2) == 1) then
-  y = xx
-else
-  y = 1
-endif
-do
-  n = n / 2
-  if (n == 0) exit
-  xx = xx * xx
-  if (mod(n, 2) == 1) y = y * xx
-enddo
-
-end function powi
 
 !--------------------------------------------------------------------------
 ! orbit_too_large copy (check_momentum = True, charged particle). Does not set param%unstable_factor.

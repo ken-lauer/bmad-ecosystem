@@ -430,12 +430,12 @@ nm = size(ele%wake%sr%long)
 if (n_live == 0) return
 
 nc = min(n_live, sr_wake_chunk)
-allocate (ef(nm, nc), cs(4, nm, nc), pd(4, nc), w(nm, nc))
+allocate (ef(nm, nc), cs(4, nm, nc), pd(5, nc), w(nm, nc))
 
 do j0 = 1, n_live, sr_wake_chunk
   j1 = min(j0 + sr_wake_chunk - 1, n_live)
 
-  ! Gather: pd = (z, x, y, |charge|) and the per-mode factors.
+  ! Gather: pd = (z, x, y, |charge|, p0c) and the per-mode factors.
 
   !$OMP parallel do private(jj, orbit, z_prev, dz, i, arg) if (j1 - j0 > 10000)
   do j = j0, j1
@@ -446,7 +446,7 @@ do j0 = 1, n_live, sr_wake_chunk
     else
       z_prev = bunch%particle(bunch%ix_z(j-1))%vec(5)
     endif
-    pd(:, jj) = [orbit%vec(5), orbit%vec(1), orbit%vec(3), abs(orbit%charge)]
+    pd(:, jj) = [orbit%vec(5), orbit%vec(1), orbit%vec(3), abs(orbit%charge), orbit%p0c]
     dz = ele%wake%sr%z_scale * (orbit%vec(5) - z_prev) ! Should be negative
     do i = 1, nm
       ef(i, jj) = exp(dz * ele%wake%sr%long(i)%damp)
@@ -464,7 +464,7 @@ do j0 = 1, n_live, sr_wake_chunk
 
   do jj = 1, j1 - j0 + 1
     ele%wake%sr%z_ref_long = pd(1, jj)
-    f0 = ele%wake%sr%amp_scale * pd(4, jj) / ele%value(p0c$)
+    f0 = ele%wake%sr%amp_scale * pd(4, jj) / pd(5, jj)
     if (ele%wake%sr%scale_with_length) f0 = f0 * ele%value(l$) 
 
     do i = 1, nm
@@ -494,7 +494,7 @@ do j0 = 1, n_live, sr_wake_chunk
   do j = j0, j1
     jj = j - j0 + 1
     orbit => bunch%particle(bunch%ix_z(j))
-    f0 = ele%wake%sr%amp_scale * pd(4, jj) / ele%value(p0c$)
+    f0 = ele%wake%sr%amp_scale * pd(4, jj) / pd(5, jj)
     if (ele%wake%sr%scale_with_length) f0 = f0 * ele%value(l$) 
     do i = 1, nm
       mode => ele%wake%sr%long(i)
@@ -562,7 +562,7 @@ nm = size(ele%wake%sr%trans)
 if (n_live == 0) return
 
 nc = min(n_live, sr_wake_chunk)
-allocate (ef(nm, nc), cs(4, nm, nc), pd(4, nc), w(2, nm, nc))
+allocate (ef(nm, nc), cs(4, nm, nc), pd(5, nc), w(2, nm, nc))
 
 do j0 = 1, n_live, sr_wake_chunk
   j1 = min(j0 + sr_wake_chunk - 1, n_live)
@@ -576,7 +576,7 @@ do j0 = 1, n_live, sr_wake_chunk
     else
       z_prev = bunch%particle(bunch%ix_z(j-1))%vec(5)
     endif
-    pd(:, jj) = [orbit%vec(5), orbit%vec(1), orbit%vec(3), abs(orbit%charge)]
+    pd(:, jj) = [orbit%vec(5), orbit%vec(1), orbit%vec(3), abs(orbit%charge), orbit%p0c]
     dz = ele%wake%sr%z_scale * (orbit%vec(5) - z_prev) ! Should be negative
     do i = 1, nm
       ef(i, jj) = exp(dz * ele%wake%sr%trans(i)%damp)
@@ -592,7 +592,7 @@ do j0 = 1, n_live, sr_wake_chunk
 
   do jj = 1, j1 - j0 + 1
     ele%wake%sr%z_ref_trans = pd(1, jj)
-    f0 = ele%wake%sr%amp_scale * pd(4, jj) / ele%value(p0c$)
+    f0 = ele%wake%sr%amp_scale * pd(4, jj) / pd(5, jj)
     if (ele%wake%sr%scale_with_length) f0 = f0 * ele%value(l$) 
 
     do i = 1, nm
