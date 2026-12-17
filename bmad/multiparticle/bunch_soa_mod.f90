@@ -810,6 +810,11 @@ call multipole_ele_to_ab (ele, .false., ix_mag_max, an, bn, magnetic$)
 if (ix_mag_max > -1) then
   call set_why('magnetic multipoles');  return
 endif
+! em_field_calc adds the hkick/vkick field (over l_active); the device field has no kicks.
+if (ele%value(hkick$) /= 0 .or. ele%value(vkick$) /= 0 .or. lord%value(hkick$) /= 0 .or. &
+    lord%value(vkick$) /= 0 .or. flord%value(hkick$) /= 0 .or. flord%value(vkick$) /= 0) then
+  call set_why('lcavity with kicks');  return
+endif
 fs%lc_travel = (nint(flord%value(cavity_type$)) == traveling_wave$)
 fs%lc_long_mode = nint(flord%value(longitudinal_mode$))
 if (.not. fs%lc_travel .and. fs%lc_long_mode /= 0 .and. fs%lc_long_mode /= 1) then

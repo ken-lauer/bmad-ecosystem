@@ -42,7 +42,7 @@ typedef struct {
 
 /* One tracking slice for the resident bunch (the fast_slice_struct of bunch_soa_mod). All members are
    4 bytes; mirrored by the SlicePar shader struct and bmad_dev_slice_par_struct in Fortran. Array
-   layouts are Fortran column-major: cm[n + 22*m], w[i + 3*k], rad_dmat[j + 6*k + 36*ie],
+   layouts are Fortran column-major: w[i + 3*k], rad_dmat[j + 6*k + 36*ie],
    ap_type[k + 4*ie], ap_lim[8*(k + 4*ie) + {x1, x2, y1, y2, ex_w2, ex_c, ey_w2, ey_c}]. */
 typedef struct {
   int32_t kind, n_step, ix_mag_max, offset_on, do_tilt, is_misaligned;
@@ -52,7 +52,7 @@ typedef struct {
   uint32_t rng_seed, rng_ctr;
   float length, s_start, s_end, p0c_ele, e_tot_ele, mass, max_ap;
   float charge_dir, b1, r_step, step_len, ab_f;
-  float an[22], bn[22], cm[484];
+  float an[22], bn[22];
   float tilt_tot, cos_t, sin_t, cos_mt, sin_mt;
   float x_off, y_off, z_off, zc_set, l_half, ds_center_unset, s_target_set, s_target_unset;
   float w_inv[9], w_mat[9];
@@ -102,10 +102,11 @@ int bmad_dev_set_green (const float *gx, const float *gy, const float *gz, char 
 int bmad_dev_sc_step (const bmad_dev_sc_par *par, const float *x, const float *y, const float *z, const float *q,
                       const float *factor, float *px, float *py, float *pz, char *reason, int reason_len);
 
-/* Parameters of the CSR kick on the resident bunch (zc1 = z_center of bin 1). */
+/* Parameters of the CSR kick on the resident bunch (zc1 = z_center of bin 1, mass of the particles). */
 typedef struct {
   double z_min, dz_slice, dz_particle, scale[4], zc1;
   int32_t n_bin, pbs, pass, pad;
+  double mass;
 } bmad_dev_csr_par;
 /* One CSR step of csr_bin_view on the resident bunch, in two calls. bmad_dev_csr_layout: the statistics of
    bmad_dev_bunch_stats (dct = 0) in out_stats and the bin layout laid out on the device as csr_bin_view does

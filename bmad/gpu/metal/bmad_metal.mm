@@ -348,7 +348,7 @@ struct SlicePar {
   uint rng_seed, rng_ctr;
   float length, s_start, s_end, p0c_ele, e_tot_ele, mass, max_ap;
   float charge_dir, b1, r_step, step_len, ab_f;
-  float an[22], bn[22], cm[484];
+  float an[22], bn[22];
   float tilt_tot, cos_t, sin_t, cos_mt, sin_mt;
   float x_off, y_off, z_off, zc_set, l_half, ds_center_unset, s_target_set, s_target_unset;
   float w_inv[9], w_mat[9];
@@ -376,21 +376,6 @@ inline float sinc_m1_f (float x) {
   float x2 = x * x;
   if (fabs(x) < 0.3f) return -x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f)));
   return sin(x) / x - 1.0f;
-}
-
-// x**m with the square-and-multiply order of __powidf2.
-inline float powi_f (float x, int m) {
-  if (m < 0) return 0.0f;
-  if (m == 0) return 1.0f;
-  float xx = x, y = (m & 1) ? x : 1.0f;
-  int n = m;
-  while (true) {
-    n /= 2;
-    if (n == 0) break;
-    xx *= xx;
-    if (n & 1) y *= xx;
-  }
-  return y;
 }
 
 // Philox4x32-10 counter based random numbers, six standard normals per (particle, slice, edge).
@@ -573,26 +558,47 @@ inline void offset_unset_f (thread Lane& o, constant SlicePar& P) {
 }
 
 // ab_multipole_kicks, magnetic.
+// ab_multipole_kick summed over n: kx = -b2 Re(z^n) + a2 Im(z^n), ky = a2 Re(z^n) + b2 Im(z^n), z = x + i y.
 inline void ab_kick_f (thread Lane& o, constant SlicePar& P, float scale, float p0c) {
   float kx_tot = 0.0f, ky_tot = 0.0f;
   float r = P.p0c_ele / p0c;
+  float zr = 1.0f, zi = 0.0f;
   for (int n = 0; n <= P.ix_mag_max; n++) {
-    float a = r * P.an[n], b = r * P.bn[n], kx = 0.0f, ky = 0.0f;
+    if (n > 0) {
+      float t = zr * o.x - zi * o.y;
+      zi = zr * o.y + zi * o.x;
+      zr = t;
+    }
+    float a = r * P.an[n], b = r * P.bn[n];
     if (a != 0.0f || b != 0.0f) {
       float a2 = scale * (a * P.ab_f), b2 = scale * (b * P.ab_f);
-      for (int m = 0; m <= n; m += 2) {
-        float f = P.cm[n + 22 * m] * powi_f(o.x, n - m) * powi_f(o.y, m);
-        kx += b2 * f;  ky -= a2 * f;
-      }
-      for (int m = 1; m <= n; m += 2) {
-        float f = P.cm[n + 22 * m] * powi_f(o.x, n - m) * powi_f(o.y, m);
-        kx += a2 * f;  ky += b2 * f;
-      }
+      kx_tot += -b2 * zr + a2 * zi;
+      ky_tot +=  a2 * zr + b2 * zi;
     }
-    kx_tot += kx;  ky_tot += ky;
   }
   o.px += kx_tot;
   o.py += ky_tot;
+}
+
+// kinematic_correction of track_a_quadrupole: exact map of H_kin through ds (x, y and z change). False if lost.
+inline bool quad_kin_f (thread Lane& o, float ds, float rel_p) {
+  float px_rel = o.px / rel_p, py_rel = o.py / rel_p;
+  float pxy2 = px_rel * px_rel + py_rel * py_rel;
+  if (pxy2 >= 1.0f) { o.state = LOST_PZ; return false; }
+  float ps = sqrt(1.0f - pxy2);
+  float g = pxy2 / (ps * (1.0f + ps));
+  o.x += ds * px_rel * g;
+  o.y += ds * py_rel * g;
+  o.z -= ds * pxy2 * pxy2 * (2.0f + ps) / (2.0f * ps * (1.0f + ps) * (1.0f + ps));
+  return true;
+}
+
+// paraxial_quad_body of track_a_quadrupole.
+inline void quad_par_f (thread Lane& o, const thread float* mx, const thread float* my, const thread float* zx, const thread float* zy) {
+  float x = o.x, px = o.px, y = o.y, py = o.py;
+  o.z += (zx[0] * x * x + zx[1] * x * px + zx[2] * px * px + zy[0] * y * y + zy[1] * y * py + zy[2] * py * py);
+  o.x = mx[0] * x + mx[1] * px;  o.px = mx[2] * x + mx[3] * px;
+  o.y = my[0] * y + my[1] * py;  o.py = my[2] * y + my[3] * py;
 }
 
 inline void quad_z_coef_f (float k1, float length, float rel_p, thread float* m, thread float* zc) {
@@ -1164,18 +1170,20 @@ kernel void track_slice (device float* X [[buffer(0)]], device float* PX [[buffe
       float rel_p = 1.0f + o.pz;
       float k1 = P.charge_dir * P.b1 / (P.length * rel_p);
       float mx[4], my[4], zx[3], zy[3];
-      quad_z_coef_f(-k1, P.step_len, rel_p, mx, zx);
-      quad_z_coef_f(k1, P.step_len, rel_p, my, zy);
+      quad_z_coef_f(-k1, P.step_len / 2.0f, rel_p, mx, zx);
+      quad_z_coef_f(k1, P.step_len / 2.0f, rel_p, my, zy);
       float dz_low_e = low_e_dz_f(o.pz, p0c, mass, P.e_tot_ele, P.step_len);
+      // Simpson split: H_kin(L/6) H_par(L/2) H_kin(2L/3) H_par(L/2) H_kin(L/6) per step.
+      bool lost = false;
       for (int istep = 1; istep <= P.n_step; istep++) {
-        float x = o.x, px = o.px, y = o.y, py = o.py;
-        o.z += (zx[0] * x * x + zx[1] * x * px + zx[2] * px * px + zy[0] * y * y + zy[1] * y * py + zy[2] * py * py);
-        o.x = mx[0] * x + mx[1] * px;  o.px = mx[2] * x + mx[3] * px;
-        o.y = my[0] * y + my[1] * py;  o.py = my[2] * y + my[3] * py;
+        lost = !quad_kin_f(o, P.step_len / 6.0f, rel_p);
+        if (!lost) { quad_par_f(o, mx, my, zx, zy); lost = !quad_kin_f(o, 2.0f * P.step_len / 3.0f, rel_p); }
+        if (!lost) { quad_par_f(o, mx, my, zx, zy); lost = !quad_kin_f(o, P.step_len / 6.0f, rel_p); }
+        if (lost) break;
         o.z += dz_low_e;
         if (P.ix_mag_max > -1) ab_kick_f(o, P, (istep == P.n_step) ? P.r_step / 2.0f : P.r_step, p0c);
       }
-      if (P.offset_on) offset_unset_f(o, P);
+      if (!lost && P.offset_on) offset_unset_f(o, P);
     } else if (P.kind == KIND_THICK) {
       if (P.offset_on) offset_set_f(o, P);
       if (P.ix_mag_max > -1) ab_kick_f(o, P, P.r_step / 2.0f, p0c);
@@ -1581,7 +1589,7 @@ struct CsrPar {
   uint n, n_bin, pbs, pass;
   float z_min, dz_slice, dz_particle, inv_dz2;
   float scale0, scale1, scale2, scale3;
-  float zc1, pad1, pad2, pad3;
+  float zc1, mass, pad2, pad3;
 };
 struct WinPar { uint b0, nb_win, n_group, chunk, ns, pad0, pad1, pad2; };   // chunk: particles per threadgroup, ns: sums per bin          // bin window [b0, b0 + nb_win) of one dispatch
 struct CsrSetup { uint n, n_bin, pbs, n_bin_eff; float mass, pad1, pad2, pad3; };
@@ -1636,7 +1644,7 @@ kernel void csr_layout (const device float* R [[buffer(0)]], device float* STATS
   P.z_min = z_min; P.dz_slice = dz_slice; P.dz_particle = dz_particle; P.inv_dz2 = 1.0f / (dz_particle * dz_particle);
   P.scale0 = pow2_scale(max(n_live, 1.0f)); P.scale1 = pow2_scale(q_abs);
   P.scale2 = pow2_scale(q_abs * x_abs);     P.scale3 = pow2_scale(q_abs * y_abs);
-  P.zc1 = z_min + 0.5f * dz_slice; P.pad1 = 0.0f; P.pad2 = 0.0f; P.pad3 = 0.0f;
+  P.zc1 = z_min + 0.5f * dz_slice; P.mass = 0.0f; P.pad2 = 0.0f; P.pad3 = 0.0f;
   CP[0] = P;
   P.pass = 2u;
   P.scale0 = pow2_scale(2.0f * q_abs * x_abs); P.scale1 = pow2_scale(2.0f * q_abs * y_abs);
@@ -1744,17 +1752,21 @@ kernel void csr_bins_reduce (const device uint* PART [[buffer(0)]], device uint*
   S[w + 1u] = (uint) (acc >> 32);
 }
 
-kernel void csr_kick (device float* PZ [[buffer(0)]], const device float* Z [[buffer(1)]],
+// The CSR kick changes pz; z is scaled by beta_new / beta_old as csr_and_sc_apply_kicks does.
+kernel void csr_kick (device float* PZ [[buffer(0)]], device float* Z [[buffer(1)]],
                       const device int* STATE [[buffer(2)]], const device float* K [[buffer(3)]],
                       constant CsrPar& C [[buffer(4)]], device atomic_uint* fault [[buffer(5)]],
-                      uint gid [[thread_position_in_grid]]) {
+                      const device float* P0C [[buffer(6)]], uint gid [[thread_position_in_grid]]) {
   if (gid >= C.n) return;
   if (STATE[gid] != ALIVE) return;
   float zp = Z[gid];
   int i0 = (int) ((zp - C.zc1) / C.dz_slice) + 1;
   float r1 = (zp - (C.zc1 + (float) (i0 - 1) * C.dz_slice)) / C.dz_slice;
   if (r1 < -0.01f || r1 > 1.01f || i0 < 1 || i0 >= (int) C.n_bin) { atomic_fetch_or_explicit(fault, 4u, memory_order_relaxed); return; }
-  PZ[gid] += (1.0f - r1) * K[i0 - 1] + r1 * K[i0];
+  float pz0 = PZ[gid], p0c = P0C[gid];
+  float pz1 = pz0 + ((1.0f - r1) * K[i0 - 1] + r1 * K[i0]);
+  PZ[gid] = pz1;
+  Z[gid] = zp * (std_beta(pz1, p0c, C.mass) / std_beta(pz0, p0c, C.mass));
 }
 )MSL";
 
@@ -1782,7 +1794,7 @@ struct CsrParH {
   uint32_t n, n_bin, pbs, pass;
   float z_min, dz_slice, dz_particle, inv_dz2;
   float scale0, scale1, scale2, scale3;
-  float zc1, pad1, pad2, pad3;
+  float zc1, mass, pad2, pad3;
 };
 struct WinParH { uint32_t b0, nb_win, n_group, chunk, ns, pad0, pad1, pad2; };
 struct CsrSetupH { uint32_t n, n_bin, pbs, n_bin_eff; float mass, pad1, pad2, pad3; };
@@ -2589,7 +2601,7 @@ static void csr_par_fill (CsrParH *C, const bmad_dev_csr_par *par, uint32_t n)
   C->z_min = (float) par->z_min; C->dz_slice = (float) par->dz_slice; C->dz_particle = (float) par->dz_particle;
   C->inv_dz2 = (float) (1.0 / (par->dz_particle * par->dz_particle));
   C->scale0 = (float) par->scale[0]; C->scale1 = (float) par->scale[1]; C->scale2 = (float) par->scale[2]; C->scale3 = (float) par->scale[3];
-  C->zc1 = (float) par->zc1;
+  C->zc1 = (float) par->zc1;  C->mass = (float) par->mass;
 }
 
 // One binning pass over the resident bunch into acc[8 n_bin] (fixed point, two words per sum), by bin
@@ -2843,6 +2855,7 @@ int bmad_backend_csr_kick (const bmad_dev_csr_par *par, const float *kick, char 
     [e setBuffer:p->bState offset:0 atIndex:2]; [e setBuffer:p->bCsrK offset:0 atIndex:3];
     [e setBytes:&C length:sizeof(C) atIndex:4];
     [e setBuffer:p->bFault offset:0 atIndex:5];
+    [e setBuffer:p->bP0c offset:0 atIndex:6];
     [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     return 0;
   }

@@ -983,7 +983,7 @@ real(rp) z_lo, z_hi
 real(rp), pointer :: zp(:)
 integer, pointer :: sp(:)
 integer n, mask, n_live
-logical ok
+logical ok, modes
 
 n = csr_soa%n
 if (sr_wake_null(wake_ele)) then
@@ -1001,6 +1001,8 @@ if (sr_wake_null(wake_ele)) then
   return
 endif
 
+! The z order is only used by the mode wakes (see track1_bunch_hom).
+modes = (size(wake_ele%wake%sr%long) /= 0 .or. size(wake_ele%wake%sr%trans) /= 0)
 call re_allocate (bunch%ix_z, n)
 ok = .false.
 if (ss%use_dev) then
@@ -1015,7 +1017,7 @@ endif
 if (ok) then
   wk_px(1:n) = 0;  wk_py(1:n) = 0;  wk_pz(1:n) = 0;  wk_p0c(1:n) = p0c_now
   wk_state0(1:n) = wk_state(1:n)
-  call order_in_z (wk_z(1:n), wk_state(1:n), bunch%ix_z, bunch%n_live)
+  if (modes) call order_in_z (wk_z(1:n), wk_state(1:n), bunch%ix_z, bunch%n_live)
   call track1_sr_wake_arr (wake_ele, bunch%ix_z, bunch%n_live, wk_x(1:n), wk_px(1:n), wk_y(1:n), &
                    wk_py(1:n), wk_z(1:n), wk_pz(1:n), csr_soa%charge(1:n), wk_p0c(1:n), wk_state(1:n))
   if (all(wk_state(1:n) == wk_state0(1:n))) then
@@ -1035,7 +1037,7 @@ if (ok) then
 endif
 
 call soa_dev_to_host(ss)
-call order_in_z (csr_soa%z(1:n), csr_soa%state(1:n), bunch%ix_z, bunch%n_live)
+if (modes) call order_in_z (csr_soa%z(1:n), csr_soa%state(1:n), bunch%ix_z, bunch%n_live)
 call track1_sr_wake_arr (wake_ele, bunch%ix_z, bunch%n_live, csr_soa%x(1:n), csr_soa%px(1:n), csr_soa%y(1:n), &
                  csr_soa%py(1:n), csr_soa%z(1:n), csr_soa%pz(1:n), csr_soa%charge(1:n), csr_soa%p0c(1:n), &
                  csr_soa%state(1:n))

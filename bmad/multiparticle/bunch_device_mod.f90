@@ -42,7 +42,7 @@ type, bind(c) :: bmad_dev_slice_par_struct
   integer(c_int32_t) :: rng_seed, rng_ctr
   real(c_float) :: length, s_start, s_end, p0c_ele, e_tot_ele, mass, max_ap
   real(c_float) :: charge_dir, b1, r_step, step_len, ab_f
-  real(c_float) :: an(22), bn(22), cm(484)
+  real(c_float) :: an(22), bn(22)
   real(c_float) :: tilt_tot, cos_t, sin_t, cos_mt, sin_mt
   real(c_float) :: x_off, y_off, z_off, zc_set, l_half, ds_center_unset, s_target_set, s_target_unset
   real(c_float) :: w_inv(9), w_mat(9)
@@ -71,6 +71,7 @@ integer, parameter, private :: dev_max_rf = 120
 type, bind(c) :: bmad_dev_csr_par_struct
   real(c_double) :: z_min, dz_slice, dz_particle, scale(4), zc1
   integer(c_int32_t) :: n_bin, pbs, pass, pad
+  real(c_double) :: mass
 end type
 
 interface
@@ -1552,7 +1553,7 @@ if (.not. res_active .or. .not. dev_ok) return
 call bunch_device_sync_device (soa)
 if (.not. res_active) return
 par%z_min = 0;  par%dz_slice = dz_slice;  par%dz_particle = 1;  par%scale = 1;  par%zc1 = zc1
-par%n_bin = n_bin;  par%pbs = 0;  par%pass = 0;  par%pad = 0
+par%n_bin = n_bin;  par%pbs = 0;  par%pass = 0;  par%pad = 0;  par%mass = res_mass
 allocate (k32(n_bin))
 k32 = real(kick(1:n_bin), c_float)
 reason = ''
@@ -1596,7 +1597,6 @@ par%mass = real(fs%mass, c_float);  par%max_ap = real(fs%max_ap, c_float)
 par%charge_dir = real(fs%charge_dir, c_float);  par%b1 = real(fs%b1, c_float)
 par%r_step = real(fs%r_step, c_float);  par%step_len = real(fs%step_len, c_float);  par%ab_f = real(fs%ab_f, c_float)
 par%an = real(fs%an, c_float);  par%bn = real(fs%bn, c_float)
-par%cm = real(reshape(fs%cm, [484]), c_float)
 par%tilt_tot = real(fs%tilt_tot, c_float)
 par%cos_t = real(fs%cos_t, c_float);  par%sin_t = real(fs%sin_t, c_float)
 par%cos_mt = real(fs%cos_mt, c_float);  par%sin_mt = real(fs%sin_mt, c_float)
